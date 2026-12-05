@@ -266,6 +266,28 @@ def marker_matches_state(target: Path, state: RemoteState) -> bool:
     return marker.get("upstream_fingerprint") == state.fingerprint
 
 
+def upstream_refs_match(destination: str, state: RemoteState, token: str | None) -> bool:
+    """Verify every currently advertised source ref, not just the local marker."""
+    heads, tags = parse_ls_remote(
+        run(
+            ["git", "ls-remote", "--heads", "--tags", authenticated_repo_url(destination, token)]
+        ).stdout
+    )
+    # Do not delete historical refs merely because they disappeared upstream.
+    return all(heads.get(f"upstream/{name}") == sha for name, sha in state.heads.items()) and all(
+        tags.get(f"upstream/{name}") == sha for name, sha in state.tags.items()
+    )
+
+
+def verify_fetched_refs(repo: Path, state: RemoteState) -> None:
+    """Refuse to publish a moving upstream snapshot under an old marker."""
+    for prefix, refs in (("refs/remotes/upstream/", state.heads), ("refs/tags/", state.tags)):
+        for name, expected in refs.items():
+            actual = run(["git", "rev-parse", "--verify", prefix + name], cwd=repo).stdout.strip()
+            if actual != expected:
+                raise SyncError(f"upstream changed during fetch: {prefix}{name}")
+
+
 def publish_upstream_refs(
     repo: Path,
     destination: str,
@@ -339,6 +361,7 @@ def bootstrap(
     destination_branch = str(mirror["destination_branch"])
 
     repo = clone_source(source, workdir, state)
+    verify_fetched_refs(repo, state)
 
     if bool(mirror["strip_upstream_workflows"]):
         strip_upstream_workflows(repo)
@@ -403,7 +426,9 @@ def update(
     run(["git", "clone", destination_url, str(target)])
     configure_identity(target)
 
-    if marker_matches_state(target, state):
+    marker_current = marker_matches_state(target, state)
+    refs_current = upstream_refs_match(destination, state, token)
+    if marker_current and refs_current:
         print("mirror is already synchronized")
         return None
 
@@ -413,6 +438,16 @@ def update(
         ["git", "fetch", "upstream", "+refs/heads/*:refs/remotes/upstream/*", "--tags"],
         cwd=target,
     )
+
+    verify_fetched_refs(target, state)
+    if not dry_run and not refs_current:
+        # Raw history is independent from review of the locally adapted main.
+        publish_upstream_refs(target, destination, state, token)
+        if not upstream_refs_match(destination, state, token):
+            raise SyncError("published upstream refs do not match the source snapshot")
+    if marker_current:
+        print("upstream references repaired" if not dry_run else "upstream references need repair")
+        return None
 
     short_sha = state.heads[state.default_branch][:12]
     sync_branch = f"sync/upstream-{state.default_branch}-{short_sha}"
@@ -485,7 +520,6 @@ def update(
         )
         return sync_branch
 
-    publish_upstream_refs(target, destination, state, token)
     run(
         ["git", "push", "-u", destination_url, f"HEAD:refs/heads/{sync_branch}"],
         cwd=target,
