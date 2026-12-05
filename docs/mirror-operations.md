@@ -61,6 +61,21 @@ Arquivos administrativos:
 
 Não resolver automaticamente conflitos no código do upstream.
 
+## DCO nos mirrors
+
+A automação valida o `Signed-off-by` dos commits locais não-merge,
+comparando o e-mail da autoria com o trailer real do commit. Commits
+ancestrais do SHA obtido da origem configurada e commits de merge são
+isentos; o histórico importado jamais deve ser reescrito para adicionar DCO.
+Branches arbitrárias do destino ou nomes/e-mails de autores não servem como
+prova de origem.
+
+O GitHub App DCO não suporta a exceção baseada em ancestralidade. Caso
+reporte apenas commits importados, a revisão pode usar a opção de override
+do App ou tratar esse check externo como informativo após verificar o DCO
+local. Não aplicar a exceção a commits locais nem desativar o App nos
+outros repositórios.
+
 ## Workflows upstream
 
 `.github/workflows` do upstream não é publicado na branch principal do mirror.

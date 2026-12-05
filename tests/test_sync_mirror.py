@@ -94,6 +94,48 @@ class SyncMirrorUnitTest(unittest.TestCase):
             self.assertEqual((workflows / "deleted.yml").read_text(), "name: another local CI\n")
             self.assertFalse((workflows / "external.yml").exists())
 
+    def test_dco_exempts_upstream_and_merge_but_requires_local_author(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git("init", "-b", "main", cwd=repo)
+            git("config", "user.name", "Test Author", cwd=repo)
+            git("config", "user.email", "author@example.com", cwd=repo)
+            git("config", "commit.gpgsign", "false", cwd=repo)
+            git("commit", "--allow-empty", "-m", "base", cwd=repo)
+            base = git("rev-parse", "HEAD", cwd=repo)
+            git("switch", "-c", "original-upstream", cwd=repo)
+            git("commit", "--allow-empty", "-m", "unsigned upstream", cwd=repo)
+            upstream = git("rev-parse", "HEAD", cwd=repo)
+            git("switch", "main", cwd=repo)
+            git("merge", "--no-ff", "--no-edit", upstream, cwd=repo)
+            git("commit", "--allow-empty", "-s", "-m", "signed overlay", cwd=repo)
+            self.assertEqual(sync_mirror.verify_local_dco(repo, base, "HEAD", upstream), 1)
+
+            # A branch named upstream is not proof of original provenance.
+            git("commit", "--allow-empty", "-m", "unsigned local", cwd=repo)
+            unsigned = git("rev-parse", "HEAD", cwd=repo)
+            git("branch", "upstream/fake", unsigned, cwd=repo)
+            with self.assertRaisesRegex(sync_mirror.SyncError, unsigned):
+                sync_mirror.verify_local_dco(repo, base, "HEAD", upstream)
+
+    def test_dco_rejects_wrong_author_and_non_trailer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git("init", cwd=repo)
+            git("config", "user.name", "Test Author", cwd=repo)
+            git("config", "user.email", "author@example.com", cwd=repo)
+            git("config", "commit.gpgsign", "false", cwd=repo)
+            git("commit", "--allow-empty", "-m", "base", cwd=repo)
+            base = git("rev-parse", "HEAD", cwd=repo)
+            for message in (
+                "wrong author\n\nSigned-off-by: Someone <other@example.com>",
+                "fake trailer\n\nSigned-off-by: Test Author <author@example.com>\n\nNot a trailer",
+            ):
+                git("commit", "--allow-empty", "-m", message, cwd=repo)
+                with self.assertRaisesRegex(sync_mirror.SyncError, "missing author DCO"):
+                    sync_mirror.verify_local_dco(repo, base, "HEAD", base)
+                git("reset", "--hard", base, cwd=repo)
+
     def test_marker_state_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
