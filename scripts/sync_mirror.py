@@ -153,6 +153,20 @@ def strip_upstream_workflows(repo: Path) -> list[str]:
     return removed
 
 
+def restore_local_workflows(repo: Path, destination_ref: str) -> None:
+    """Keep the destination's trusted CI, never a workflow from the source."""
+    strip_upstream_workflows(repo)
+    paths = run(
+        ["git", "ls-tree", "-r", "--name-only", "-z", destination_ref, "--", ".github/workflows/"],
+        cwd=repo,
+    ).stdout.split("\0")
+    for path in filter(None, paths):
+        run(
+            ["git", "restore", "--source", destination_ref, "--worktree", "--", path],
+            cwd=repo,
+        )
+
+
 def configure_identity(repo: Path) -> None:
     name = os.environ.get("MIRROR_GIT_USER_NAME", "e-Cidade Mirror Bot")
     email = os.environ.get(
@@ -401,7 +415,7 @@ def update(
         run(["git", "commit", "--no-edit"], cwd=target)
 
     if bool(mirror["strip_upstream_workflows"]):
-        strip_upstream_workflows(target)
+        restore_local_workflows(target, destination_branch)
 
     render_layer(config, str(mirror["id"]), target, templates)
     write_sync_state(target, state)
