@@ -65,6 +65,8 @@ Não resolver automaticamente conflitos no código do upstream.
 
 `.github/workflows` do upstream não é publicado na branch principal do mirror.
 Isso evita executar workflows externos no contexto da organização e-Cidade.
+Workflows locais já versionados na branch de destino são restaurados a partir
+da própria branch de destino, sem aceitar alterações do upstream nesses arquivos.
 
 ## Credenciais
 

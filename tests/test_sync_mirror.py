@@ -68,6 +68,32 @@ class SyncMirrorUnitTest(unittest.TestCase):
             self.assertFalse(workflows.exists())
             self.assertTrue((repo / ".github/CODEOWNERS").exists())
 
+    def test_restore_local_workflows_uses_destination_bytes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git("init", cwd=repo)
+            git("config", "user.name", "Test", cwd=repo)
+            git("config", "user.email", "test@example.com", cwd=repo)
+            git("config", "commit.gpgsign", "false", cwd=repo)
+            workflows = repo / ".github" / "workflows"
+            workflows.mkdir(parents=True)
+            (workflows / "local.yml").write_text("name: trusted local CI\n")
+            (workflows / "deleted.yml").write_text("name: another local CI\n")
+            git("add", ".", cwd=repo)
+            git("commit", "-m", "destination", cwd=repo)
+            destination = git("rev-parse", "HEAD", cwd=repo)
+            (workflows / "local.yml").write_text("name: untrusted change\n")
+            (workflows / "deleted.yml").unlink()
+            (workflows / "external.yml").write_text("name: untrusted upstream CI\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-m", "merged upstream", cwd=repo)
+
+            sync_mirror.restore_local_workflows(repo, destination)
+
+            self.assertEqual((workflows / "local.yml").read_text(), "name: trusted local CI\n")
+            self.assertEqual((workflows / "deleted.yml").read_text(), "name: another local CI\n")
+            self.assertFalse((workflows / "external.yml").exists())
+
     def test_marker_state_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp)
