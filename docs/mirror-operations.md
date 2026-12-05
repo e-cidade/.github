@@ -11,7 +11,7 @@ Sem mudança no upstream, a execução termina sem criar commit, branch ou PR.
 
 Com mudança, a automação:
 
-1. atualiza as refs `upstream/*`;
+1. verifica e atualiza as refs `upstream/*`, antes de tentar integrar a branch principal;
 2. cria `sync/upstream-<branch>-<sha>`;
 3. preserva o histórico do upstream;
 4. reaplica a camada administrativa;
@@ -50,7 +50,10 @@ A pausa ou reativação deve passar por PR.
 ## Conflitos
 
 Conflitos funcionais fora dos arquivos administrativos interrompem a
-sincronização e exigem análise humana.
+integração na branch principal e exigem análise humana. As referências brutas
+`upstream/*` já foram atualizadas e verificadas, sem alterar a branch principal.
+Uma execução posterior também repara referências divergentes mesmo quando o
+marcador da branch principal está atualizado; refs históricas não são apagadas.
 
 Arquivos administrativos:
 

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,6 +136,66 @@ class SyncMirrorUnitTest(unittest.TestCase):
                 with self.assertRaisesRegex(sync_mirror.SyncError, "missing author DCO"):
                     sync_mirror.verify_local_dco(repo, base, "HEAD", base)
                 git("reset", "--hard", base, cwd=repo)
+
+    def test_upstream_refs_are_published_despite_local_merge_conflict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            source.mkdir()
+            git("init", "-b", "master", cwd=source)
+            for key, value in (("user.name", "Test"), ("user.email", "test@example.com"),
+                               ("commit.gpgsign", "false")):
+                git("config", key, value, cwd=source)
+            (source / "app.php").write_text("base\n")
+            git("add", "app.php", cwd=source)
+            git("commit", "-m", "base", cwd=source)
+            base = git("rev-parse", "HEAD", cwd=source)
+            local = root / "local"
+            git("clone", str(source), str(local))
+            git("branch", "-m", "main", cwd=local)
+            git("config", "user.name", "Test", cwd=local)
+            git("config", "user.email", "test@example.com", cwd=local)
+            git("config", "commit.gpgsign", "false", cwd=local)
+            (local / "app.php").write_text("local\n")
+            git("commit", "-am", "local adaptation", cwd=local)
+            local_head = git("rev-parse", "HEAD", cwd=local)
+            destination = root / "destination.git"
+            git("clone", "--bare", str(local), str(destination))
+            git("update-ref", "refs/heads/upstream/master", base, cwd=destination)
+            (source / "app.php").write_text("upstream\n")
+            git("commit", "-am", "vendor change", cwd=source)
+            source_head = git("rev-parse", "HEAD", cwd=source)
+            git("tag", "v2", cwd=source)
+            state = sync_mirror.RemoteState("master", {"master": source_head}, {"v2": source_head})
+            mirror = {"id": "test", "source": "source", "destination": "destination",
+                      "destination_branch": "main", "strip_upstream_workflows": True}
+            workdir = root / "work"
+            workdir.mkdir()
+            with mock.patch.object(sync_mirror, "authenticated_repo_url",
+                                   side_effect=lambda name, token: str(source if name == "source" else destination)):
+                self.assertFalse(sync_mirror.upstream_refs_match("destination", state, None))
+                with self.assertRaisesRegex(sync_mirror.SyncError, "merge conflicts"):
+                    sync_mirror.update(mirror, state, config=root / "unused",
+                                       templates=root / "unused", token=None,
+                                       workdir=workdir, dry_run=False)
+                self.assertTrue(sync_mirror.upstream_refs_match("destination", state, None))
+            self.assertEqual(git("rev-parse", "main", cwd=destination), local_head)
+            self.assertEqual(git("rev-parse", "upstream/master", cwd=destination), source_head)
+            self.assertEqual(git("rev-parse", "refs/tags/upstream/v2", cwd=destination), source_head)
+
+    def test_fetched_refs_reject_source_race(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            git("init", cwd=repo)
+            git("config", "user.name", "Test", cwd=repo)
+            git("config", "user.email", "test@example.com", cwd=repo)
+            git("config", "commit.gpgsign", "false", cwd=repo)
+            git("commit", "--allow-empty", "-m", "source", cwd=repo)
+            commit = git("rev-parse", "HEAD", cwd=repo)
+            git("update-ref", "refs/remotes/upstream/master", commit, cwd=repo)
+            sync_mirror.verify_fetched_refs(repo, sync_mirror.RemoteState("master", {"master": commit}, {}))
+            with self.assertRaisesRegex(sync_mirror.SyncError, "upstream changed during fetch"):
+                sync_mirror.verify_fetched_refs(repo, sync_mirror.RemoteState("master", {"master": "0"*40}, {}))
 
     def test_marker_state_round_trip(self):
         with tempfile.TemporaryDirectory() as tmp:
