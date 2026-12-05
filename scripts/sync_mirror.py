@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -190,6 +191,47 @@ def commit_if_needed(repo: Path, message: str) -> bool:
     return True
 
 
+def verify_local_dco(repo: Path, base: str, head: str, upstream_sha: str) -> int:
+    """Require sign-offs only for new non-merge commits outside the source history.
+
+    upstream_sha must come from the configured source, not a destination ref
+    or author/branch-name heuristic. The exact upstream commit is preserved.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", upstream_sha):
+        raise SyncError("invalid upstream commit for DCO verification")
+    upstream = run(["git", "rev-parse", "--verify", f"{upstream_sha}^{{commit}}"], cwd=repo)
+    if upstream.stdout.strip() != upstream_sha:
+        raise SyncError("unable to verify the exact upstream commit")
+    commits = run(
+        ["git", "rev-list", "--no-merges", f"{base}..{head}", f"^{upstream_sha}"],
+        cwd=repo,
+    ).stdout.splitlines()
+    missing = []
+    for commit in commits:
+        output = run(
+            [
+                "git", "show", "-s",
+                "--format=%ae%x00%(trailers:key=Signed-off-by,valueonly,unfold)",
+                commit,
+            ],
+            cwd=repo,
+        ).stdout
+        email, trailers = output.split("\0", 1)
+        signed = any(
+            match and match.group(1).casefold() == email.casefold()
+            for match in (
+                re.fullmatch(r"[^<>]+ <([^<>]+)>", trailer.strip())
+                for trailer in trailers.splitlines()
+            )
+        )
+        if not signed:
+            missing.append(commit)
+    if missing:
+        raise SyncError("missing author DCO sign-off on local commits: " + ", ".join(missing))
+    print(f"Local DCO verified: {len(commits)} commit(s); upstream and merge commits exempt")
+    return len(commits)
+
+
 def read_marker(target: Path) -> dict[str, object] | None:
     marker = target / ".github" / "ecidade-mirror.json"
     if not marker.exists():
@@ -304,6 +346,8 @@ def bootstrap(
     render_layer(config, str(mirror["id"]), repo, templates)
     write_sync_state(repo, state)
     commit_if_needed(repo, "chore: apply e-Cidade mirror administrative layer")
+    upstream_sha = state.heads[state.default_branch]
+    verify_local_dco(repo, upstream_sha, "HEAD", upstream_sha)
 
     if dry_run:
         print(
@@ -420,6 +464,9 @@ def update(
     render_layer(config, str(mirror["id"]), target, templates)
     write_sync_state(target, state)
     commit_if_needed(target, "chore: refresh e-Cidade mirror administrative layer")
+    verify_local_dco(
+        target, destination_branch, "HEAD", state.heads[state.default_branch]
+    )
 
     if dry_run:
         print(
@@ -483,6 +530,8 @@ def update(
                     f"`{mirror['source']}` até `{state.heads[state.default_branch]}`.\n\n"
                     "Este PR preserva o histórico Git do upstream e reaplica "
                     "somente a camada administrativa do mirror."
+                    "\n\nDCO: commits locais (exceto merges) verificados; "
+                    "commits importados do upstream e merges são isentos."
                 ),
             ],
             cwd=target,
